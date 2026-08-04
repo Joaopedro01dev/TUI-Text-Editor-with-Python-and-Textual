@@ -142,6 +142,10 @@ class MyEditorApp(App):
     }
     """
 
+    def on_mount(self) -> None:
+        self.query_one(TextArea).focus()
+        self.atualizar_header()
+
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         yield TextArea("Digite seu texto aqui...", id="editor-principal")
