@@ -1,3 +1,5 @@
+import os
+
 from textual.app import App, ComposeResult
 from textual.containers import Grid
 from textual.screen import ModalScreen
@@ -5,6 +7,7 @@ from textual.binding import Binding
 from textual.widgets import Button, Header, TextArea, Footer, Input, Label
 
 class FileDialogModal(ModalScreen[str]):
+    BINDINGS = [("escape", "cancelar", "Cancelar")]
 
     CSS = """
     FileDialogModal {
@@ -48,7 +51,7 @@ class FileDialogModal(ModalScreen[str]):
             yield Label(self.dialog_title, id="dialog-title")
             yield Input(placeholder="Caminho do arquivo (ex: notas.txt)", value=self.default_value, id="file-input")
             yield Button("Confirmar", variant="primary", id="btn-ok")
-            yield Button("Cancelar", variant="error", id="btn-calcel")
+            yield Button("Cancelar", variant="error", id="btn-cancel")
 
     def on_mount(self) -> None:
         self.query_one(Input).focus()
@@ -58,6 +61,9 @@ class FileDialogModal(ModalScreen[str]):
             self._confirm()
         else:
             self.dismiss(None)
+
+    def action_cancelar(self) -> None:
+        self.dismiss(None)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self._confirm()    
@@ -71,14 +77,17 @@ class FileDialogModal(ModalScreen[str]):
             self.dismiss(None)
 
 
-class ConfirmQuitModal(ModalScreen[bool]):
+class ConfirmModal(ModalScreen[bool]):
+    AUTO_FOCUS = "#btn-no"
+    BINDINGS = [("escape", "cancelar", "Cancelar")]
+
     CSS = """
-    ConfirmQuitModal {
+    ConfirmModal {
         align: center middle;
         background: rgba(15, 23, 42, 0.7);
     }
 
-    #quit-dialog {
+    #confirm-dialog {
         grid-size: 2 2;
         grid-gutter: 1 2;
         grid-rows: auto 3;
@@ -89,7 +98,7 @@ class ConfirmQuitModal(ModalScreen[bool]):
         background: $surface;
     }
 
-    #quit-title {
+    #confirm-title {
         column-span: 2;
         text-align: center;
         text-style: bold;
@@ -100,10 +109,15 @@ class ConfirmQuitModal(ModalScreen[bool]):
     }
     """
 
+    def __init__(self, mensagem: str, confirmar: str) -> None:
+        super().__init__()
+        self.mensagem = mensagem
+        self.confirmar = confirmar
+
     def compose(self) -> ComposeResult:
-        with Grid(id="quit-dialog"):
-            yield Label("Existem alterações não salvas!\nDeseja realmente sair?", id="quit-title")
-            yield Button("Sair sem Salvar", variant="error", id="btn-yes")
+        with Grid(id="confirm-dialog"):
+            yield Label(self.mensagem, id="confirm-title", markup=False)
+            yield Button(self.confirmar, variant="error", id="btn-yes")
             yield Button("Cancelar", variant="primary", id="btn-no")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -112,14 +126,21 @@ class ConfirmQuitModal(ModalScreen[bool]):
         else:
             self.dismiss(False)
 
+    def action_cancelar(self) -> None:
+        self.dismiss(False)
+
 
 class MyEditorApp(App):
     TITLE = "Editor TUI"
-    SUBTITLE = "Novo Arquivo"
+    SUB_TITLE = "Novo Arquivo"
 
     caminho_arquivo: str | None = None
 
     editado: bool = False
+
+    texto_salvo: str = ""
+
+    quebra_linha: str | None = None
 
     BINDINGS = [
         ("ctrl+q", "quit", "Sair"),
@@ -148,8 +169,14 @@ class MyEditorApp(App):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        yield TextArea("Digite seu texto aqui...", id="editor-principal")
+        yield TextArea(placeholder="Digite seu texto aqui...", id="editor-principal")
         yield Footer()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in {"quit", "salvar", "salvar_como", "open", "limpar"}:
+            return not isinstance(self.screen, ModalScreen)
+
+        return True
 
     def atualizar_header(self) -> None:
         asterisco = " *" if self.editado else ""
@@ -164,10 +191,11 @@ class MyEditorApp(App):
         conteudo = text_area.text
 
         try:
-            with open(caminho, "w", encoding="utf-8") as file:
+            with open(caminho, "w", encoding="utf-8", newline=self.quebra_linha) as file:
                 file.write(conteudo)
 
             self.caminho_arquivo = caminho
+            self.texto_salvo = conteudo
             self.editado = False
             self.atualizar_header()
             self.notify(f"Salvo em '{caminho}'", title="Sucesso")
@@ -189,8 +217,23 @@ class MyEditorApp(App):
         valor_padrao = self.caminho_arquivo if self.caminho_arquivo else "novo_arquivo.txt"
 
         def callback_salvar_como(caminho: str | None) -> None:
-            if caminho:
+            if not caminho:
+                return
+
+            arquivo_atual = self.caminho_arquivo and os.path.abspath(self.caminho_arquivo)
+
+            if not os.path.isfile(caminho) or os.path.abspath(caminho) == arquivo_atual:
                 self.salvar_conteudo(caminho)
+                return
+
+            def callback_substituir(confirmado: bool | None) -> None:
+                if confirmado:
+                    self.salvar_conteudo(caminho)
+
+            self.push_screen(
+                ConfirmModal("Este arquivo já existe!\nDeseja substituir?", "Substituir"),
+                callback_substituir
+            )
 
         self.push_screen(
             FileDialogModal("Digite o caminho para Salvar Como:", default_value=valor_padrao),
@@ -198,6 +241,19 @@ class MyEditorApp(App):
         )
 
     def action_open(self) -> None:
+        if self.editado:
+            def callback_descartar(confirmado: bool | None) -> None:
+                if confirmado:
+                    self.abrir_arquivo()
+
+            self.push_screen(
+                ConfirmModal("Existem alterações não salvas!\nDeseja abrir outro arquivo?", "Abrir sem Salvar"),
+                callback_descartar
+            )
+        else:
+            self.abrir_arquivo()
+
+    def abrir_arquivo(self) -> None:
 
         def callback_abrir(caminho: str | None) -> None:
             if not caminho:
@@ -206,11 +262,14 @@ class MyEditorApp(App):
             try:
                 with open(caminho, "r", encoding="utf-8") as file:
                     conteudo = file.read()
+                    quebra_linha = file.newlines if isinstance(file.newlines, str) else None
 
                 text_area = self.query_one(TextArea)    
                 text_area.text = conteudo
 
                 self.caminho_arquivo = caminho
+                self.quebra_linha = quebra_linha
+                self.texto_salvo = text_area.text
                 self.editado = False
                 self.atualizar_header()
                 self.notify(f"{caminho} aberto com sucesso!", title="Sucesso")
@@ -225,7 +284,7 @@ class MyEditorApp(App):
 
     def action_limpar(self) -> None:
         text_area = self.query_one(TextArea)
-        text_area.text = ""
+        text_area.clear()
         self.notify("Área de texto limpa!")
 
     def action_quit(self) -> None:
@@ -234,13 +293,18 @@ class MyEditorApp(App):
                 if confirmado:
                     self.exit()
 
-            self.push_screen(ConfirmQuitModal(), callback_sair)
+            self.push_screen(
+                ConfirmModal("Existem alterações não salvas!\nDeseja realmente sair?", "Sair sem Salvar"),
+                callback_sair
+            )
         else:
             self.exit()
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
-        if not self.editado:
-            self.editado = True
+        editado = event.text_area.text != self.texto_salvo
+
+        if editado != self.editado:
+            self.editado = editado
             self.atualizar_header()
 
 if __name__ == "__main__":
